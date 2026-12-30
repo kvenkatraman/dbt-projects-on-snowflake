@@ -41,6 +41,11 @@ CREATE WAREHOUSE tasty_bytes_dbt_wh WAREHOUSE_SIZE = XLARGE AUTO_SUSPEND = 60;
 -- =============================================================================
 
 CREATE DATABASE IF NOT EXISTS tasty_bytes_dbt_db;
+-- Make Iceberg the default storage for this database: Iceberg tables (including dbt
+-- models materialized as Iceberg) inherit the Snowflake catalog and external volume.
+ALTER DATABASE tasty_bytes_dbt_db SET
+  CATALOG = 'SNOWFLAKE'
+  EXTERNAL_VOLUME = 'EXT_VOL_DATA_LAKE_ICEBERG';
 CREATE SCHEMA IF NOT EXISTS tasty_bytes_dbt_db.dev;
 CREATE SCHEMA IF NOT EXISTS tasty_bytes_dbt_db.prod;
 -- Used for storing objects Snowflake needs for GitHub integration (secrets, etc.)
@@ -66,34 +71,9 @@ ALTER SCHEMA tasty_bytes_dbt_db.prod SET METRIC_LEVEL = 'ALL';
 
 -- =============================================================================
 -- STEP 4: Create a GitHub secret and API integration
--- Snowflake needs an API integration to interact with GitHub.
--- If your repository is private, you must also create a secret to store GitHub
--- credentials. You then reference the secret in the API integration definition
--- and when creating the workspace for your dbt project.
---
--- Creating a secret requires a personal access token for your repository.
--- See: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens
---
--- Alternatively, your admin can set up one OAuth2 integration for the team instead of managing personal access tokens.
--- See: https://docs.snowflake.com/en/user-guide/ui-snowsight/workspaces-git
+-- Moved to git_integration_setup.sql (reads credentials from environment variables).
+-- Run it after this script: snow sql -f tasty_bytes_dbt_demo/setup/git_integration_setup.sql
 -- =============================================================================
-
-USE tasty_bytes_dbt_db.integrations;
-CREATE OR REPLACE SECRET tasty_bytes_dbt_db.integrations.tb_dbt_git_secret
-  TYPE = password
-  USERNAME = 'your-gh-username'
-  PASSWORD = 'YOUR_PERSONAL_ACCESS_TOKEN';
-
--- Replace 'https://github.com/my-github-account' with the URL of the GitHub
--- account for your forked repository.
--- This API integration is used when creating a workspace in Snowsight (Projects > Workspaces)
--- to connect Snowflake to your forked GitHub repository.
-CREATE OR REPLACE API INTEGRATION tb_dbt_git_api_integration
-  API_PROVIDER = git_https_api
-  API_ALLOWED_PREFIXES = ('https://github.com/my-github-account')
-  -- Comment out the following line if your forked repository is public
-  ALLOWED_AUTHENTICATION_SECRETS = (tasty_bytes_dbt_db.integrations.tb_dbt_git_secret)
-  ENABLED = TRUE;
 
 -- =============================================================================
 -- STEP 5: (Optional) Create a network rule and external access integration
@@ -104,20 +84,22 @@ CREATE OR REPLACE API INTEGRATION tb_dbt_git_api_integration
 -- See: https://docs.snowflake.com/en/developer-guide/external-network-access/creating-using-external-network-access
 -- =============================================================================
 
+USE tasty_bytes_dbt_db.integrations;
+
 -- Create NETWORK RULE for external access integration
--- CREATE OR REPLACE NETWORK RULE dbt_network_rule
---   MODE = EGRESS
---   TYPE = HOST_PORT
---   -- Minimal URL allowlist that is required for dbt deps
---   VALUE_LIST = (
---     'hub.getdbt.com',
---     'codeload.github.com'
---     );
+CREATE OR REPLACE NETWORK RULE dbt_network_rule
+  MODE = EGRESS
+  TYPE = HOST_PORT
+  -- Minimal URL allowlist that is required for dbt deps
+  VALUE_LIST = (
+    'hub.getdbt.com',
+    'codeload.github.com'
+    );
 
 -- Create EXTERNAL ACCESS INTEGRATION for dbt access to external dbt package locations
--- CREATE OR REPLACE EXTERNAL ACCESS INTEGRATION dbt_ext_access
---   ALLOWED_NETWORK_RULES = (dbt_network_rule)
---   ENABLED = TRUE;
+CREATE OR REPLACE EXTERNAL ACCESS INTEGRATION dbt_ext_access
+  ALLOWED_NETWORK_RULES = (dbt_network_rule)
+  ENABLED = TRUE;
 
 -- =============================================================================
 -- STEP 6: Set up source data - Tasty Bytes foundational data model
@@ -138,141 +120,176 @@ url = 's3://sfquickstarts/frostbyte_tastybytes/'
 file_format = tasty_bytes_dbt_db.public.csv_ff;
 
 -- =============================================================================
---  Raw zone table builds
+--  Raw zone table builds (Snowflake-managed Iceberg tables)
+--  Iceberg type rules: VARCHAR(n) -> STRING, TIME/TIMESTAMP max scale 6,
+--  VARIANT requires ICEBERG_VERSION = 3.
 -- =============================================================================
 
 -- country table build
-CREATE OR REPLACE TABLE tasty_bytes_dbt_db.raw.country
+-- Drop first: CREATE OR REPLACE ICEBERG TABLE can't replace an existing standard table
+DROP TABLE IF EXISTS tasty_bytes_dbt_db.raw.country;
+CREATE OR REPLACE ICEBERG TABLE tasty_bytes_dbt_db.raw.country
 (
     country_id NUMBER(18,0),
-    country VARCHAR(16777216),
-    iso_currency VARCHAR(3),
-    iso_country VARCHAR(2),
+    country STRING,
+    iso_currency STRING,
+    iso_country STRING,
     city_id NUMBER(19,0),
-    city VARCHAR(16777216),
-    city_population VARCHAR(16777216)
-) 
+    city STRING,
+    city_population STRING
+)
+CATALOG = 'SNOWFLAKE'
+EXTERNAL_VOLUME = 'EXT_VOL_DATA_LAKE_ICEBERG'
 COMMENT = '{"origin":"sf_sit-is", "name":"tasty-bytes-dbt", "version":{"major":1, "minor":0}, "attributes":{"is_quickstart":1, "source":"sql"}}';
 
 -- franchise table build
-CREATE OR REPLACE TABLE tasty_bytes_dbt_db.raw.franchise 
+-- Drop first: CREATE OR REPLACE ICEBERG TABLE can't replace an existing standard table
+DROP TABLE IF EXISTS tasty_bytes_dbt_db.raw.franchise;
+CREATE OR REPLACE ICEBERG TABLE tasty_bytes_dbt_db.raw.franchise 
 (
     franchise_id NUMBER(38,0),
-    first_name VARCHAR(16777216),
-    last_name VARCHAR(16777216),
-    city VARCHAR(16777216),
-    country VARCHAR(16777216),
-    e_mail VARCHAR(16777216),
-    phone_number VARCHAR(16777216) 
+    first_name STRING,
+    last_name STRING,
+    city STRING,
+    country STRING,
+    e_mail STRING,
+    phone_number STRING 
 )
+CATALOG = 'SNOWFLAKE'
+EXTERNAL_VOLUME = 'EXT_VOL_DATA_LAKE_ICEBERG'
 COMMENT = '{"origin":"sf_sit-is", "name":"tasty-bytes-dbt", "version":{"major":1, "minor":0}, "attributes":{"is_quickstart":1, "source":"sql"}}';
 
 -- location table build
-CREATE OR REPLACE TABLE tasty_bytes_dbt_db.raw.location
+-- Drop first: CREATE OR REPLACE ICEBERG TABLE can't replace an existing standard table
+DROP TABLE IF EXISTS tasty_bytes_dbt_db.raw.location;
+CREATE OR REPLACE ICEBERG TABLE tasty_bytes_dbt_db.raw.location
 (
     location_id NUMBER(19,0),
-    placekey VARCHAR(16777216),
-    location VARCHAR(16777216),
-    city VARCHAR(16777216),
-    region VARCHAR(16777216),
-    iso_country_code VARCHAR(16777216),
-    country VARCHAR(16777216)
+    placekey STRING,
+    location STRING,
+    city STRING,
+    region STRING,
+    iso_country_code STRING,
+    country STRING
 )
+CATALOG = 'SNOWFLAKE'
+EXTERNAL_VOLUME = 'EXT_VOL_DATA_LAKE_ICEBERG'
 COMMENT = '{"origin":"sf_sit-is", "name":"tasty-bytes-dbt", "version":{"major":1, "minor":0}, "attributes":{"is_quickstart":1, "source":"sql"}}';
 
 -- menu table build
-CREATE OR REPLACE TABLE tasty_bytes_dbt_db.raw.menu
+-- Drop first: CREATE OR REPLACE ICEBERG TABLE can't replace an existing standard table
+DROP TABLE IF EXISTS tasty_bytes_dbt_db.raw.menu;
+CREATE OR REPLACE ICEBERG TABLE tasty_bytes_dbt_db.raw.menu
 (
     menu_id NUMBER(19,0),
     menu_type_id NUMBER(38,0),
-    menu_type VARCHAR(16777216),
-    truck_brand_name VARCHAR(16777216),
+    menu_type STRING,
+    truck_brand_name STRING,
     menu_item_id NUMBER(38,0),
-    menu_item_name VARCHAR(16777216),
-    item_category VARCHAR(16777216),
-    item_subcategory VARCHAR(16777216),
+    menu_item_name STRING,
+    item_category STRING,
+    item_subcategory STRING,
     cost_of_goods_usd NUMBER(38,4),
     sale_price_usd NUMBER(38,4),
     menu_item_health_metrics_obj VARIANT
 )
+CATALOG = 'SNOWFLAKE'
+EXTERNAL_VOLUME = 'EXT_VOL_DATA_LAKE_ICEBERG'
+ICEBERG_VERSION = 3
 COMMENT = '{"origin":"sf_sit-is", "name":"tasty-bytes-dbt", "version":{"major":1, "minor":0}, "attributes":{"is_quickstart":1, "source":"sql"}}';
 
 -- truck table build
-CREATE OR REPLACE TABLE tasty_bytes_dbt_db.raw.truck
+-- Drop first: CREATE OR REPLACE ICEBERG TABLE can't replace an existing standard table
+DROP TABLE IF EXISTS tasty_bytes_dbt_db.raw.truck;
+CREATE OR REPLACE ICEBERG TABLE tasty_bytes_dbt_db.raw.truck
 (
     truck_id NUMBER(38,0),
     menu_type_id NUMBER(38,0),
-    primary_city VARCHAR(16777216),
-    region VARCHAR(16777216),
-    iso_region VARCHAR(16777216),
-    country VARCHAR(16777216),
-    iso_country_code VARCHAR(16777216),
+    primary_city STRING,
+    region STRING,
+    iso_region STRING,
+    country STRING,
+    iso_country_code STRING,
     franchise_flag NUMBER(38,0),
     year NUMBER(38,0),
-    make VARCHAR(16777216),
-    model VARCHAR(16777216),
+    make STRING,
+    model STRING,
     ev_flag NUMBER(38,0),
     franchise_id NUMBER(38,0),
     truck_opening_date DATE
 )
+CATALOG = 'SNOWFLAKE'
+EXTERNAL_VOLUME = 'EXT_VOL_DATA_LAKE_ICEBERG'
 COMMENT = '{"origin":"sf_sit-is", "name":"tasty-bytes-dbt", "version":{"major":1, "minor":0}, "attributes":{"is_quickstart":1, "source":"sql"}}';
 
 -- order_header table build
-CREATE OR REPLACE TABLE tasty_bytes_dbt_db.raw.order_header
+-- Drop first: CREATE OR REPLACE ICEBERG TABLE can't replace an existing standard table
+DROP TABLE IF EXISTS tasty_bytes_dbt_db.raw.order_header;
+CREATE OR REPLACE ICEBERG TABLE tasty_bytes_dbt_db.raw.order_header
 (
     order_id NUMBER(38,0),
     truck_id NUMBER(38,0),
     location_id FLOAT,
     customer_id NUMBER(38,0),
-    discount_id VARCHAR(16777216),
+    discount_id STRING,
     shift_id NUMBER(38,0),
-    shift_start_time TIME(9),
-    shift_end_time TIME(9),
-    order_channel VARCHAR(16777216),
-    order_ts TIMESTAMP_NTZ(9),
-    served_ts VARCHAR(16777216),
-    order_currency VARCHAR(3),
+    shift_start_time TIME(6),
+    shift_end_time TIME(6),
+    order_channel STRING,
+    order_ts TIMESTAMP_NTZ(6),
+    served_ts STRING,
+    order_currency STRING,
     order_amount NUMBER(38,4),
-    order_tax_amount VARCHAR(16777216),
-    order_discount_amount VARCHAR(16777216),
+    order_tax_amount STRING,
+    order_discount_amount STRING,
     order_total NUMBER(38,4)
 )
+CATALOG = 'SNOWFLAKE'
+EXTERNAL_VOLUME = 'EXT_VOL_DATA_LAKE_ICEBERG'
 COMMENT = '{"origin":"sf_sit-is", "name":"tasty-bytes-dbt", "version":{"major":1, "minor":0}, "attributes":{"is_quickstart":1, "source":"sql"}}';
 
 -- order_detail table build
-CREATE OR REPLACE TABLE tasty_bytes_dbt_db.raw.order_detail 
+-- Drop first: CREATE OR REPLACE ICEBERG TABLE can't replace an existing standard table
+DROP TABLE IF EXISTS tasty_bytes_dbt_db.raw.order_detail;
+CREATE OR REPLACE ICEBERG TABLE tasty_bytes_dbt_db.raw.order_detail 
 (
     order_detail_id NUMBER(38,0),
     order_id NUMBER(38,0),
     menu_item_id NUMBER(38,0),
-    discount_id VARCHAR(16777216),
+    discount_id STRING,
     line_number NUMBER(38,0),
     quantity NUMBER(5,0),
     unit_price NUMBER(38,4),
     price NUMBER(38,4),
-    order_item_discount_amount VARCHAR(16777216)
+    order_item_discount_amount STRING
 )
+CATALOG = 'SNOWFLAKE'
+EXTERNAL_VOLUME = 'EXT_VOL_DATA_LAKE_ICEBERG'
 COMMENT = '{"origin":"sf_sit-is", "name":"tasty-bytes-dbt", "version":{"major":1, "minor":0}, "attributes":{"is_quickstart":1, "source":"sql"}}';
 
 -- customer_loyalty table build
-CREATE OR REPLACE TABLE tasty_bytes_dbt_db.raw.customer_loyalty
+-- Drop first: CREATE OR REPLACE ICEBERG TABLE can't replace an existing standard table
+DROP TABLE IF EXISTS tasty_bytes_dbt_db.raw.customer_loyalty;
+CREATE OR REPLACE ICEBERG TABLE tasty_bytes_dbt_db.raw.customer_loyalty
 (
     customer_id NUMBER(38,0),
-    first_name VARCHAR(16777216),
-    last_name VARCHAR(16777216),
-    city VARCHAR(16777216),
-    country VARCHAR(16777216),
-    postal_code VARCHAR(16777216),
-    preferred_language VARCHAR(16777216),
-    gender VARCHAR(16777216),
-    favourite_brand VARCHAR(16777216),
-    marital_status VARCHAR(16777216),
-    children_count VARCHAR(16777216),
+    first_name STRING,
+    last_name STRING,
+    city STRING,
+    country STRING,
+    postal_code STRING,
+    preferred_language STRING,
+    gender STRING,
+    favourite_brand STRING,
+    marital_status STRING,
+    children_count STRING,
     sign_up_date DATE,
     birthday_date DATE,
-    e_mail VARCHAR(16777216),
-    phone_number VARCHAR(16777216)
+    e_mail STRING,
+    phone_number STRING
 )
+CATALOG = 'SNOWFLAKE'
+EXTERNAL_VOLUME = 'EXT_VOL_DATA_LAKE_ICEBERG'
 COMMENT = '{"origin":"sf_sit-is", "name":"tasty-bytes-dbt", "version":{"major":1, "minor":0}, "attributes":{"is_quickstart":1, "source":"sql"}}';
 
 -- =============================================================================
